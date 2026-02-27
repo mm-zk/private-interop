@@ -58,6 +58,77 @@ Use `--deterministic-r-hex` for golden vectors.
 3. Submit returned calldata to `PrividiumInbox.decryptAndDispatch`.
 4. Inbox verifies MAC, decrypts, marks nonce used, dispatches plaintext to target receiver.
 
+## Local end-to-end demo
+
+Run a full encrypt → decrypt → dispatch cycle on a local Anvil chain.
+
+### 1. Start Anvil and build the Rust CLI
+
+```bash
+anvil &
+cargo build --release --manifest-path rust/prividium-ecies/Cargo.toml
+```
+
+### 2. Deploy contracts
+
+```bash
+# Deploy MockPrivateReceiver (or your own IPrivateMessageReceiver)
+RECEIVER=$(forge create test/MockPrivateReceiver.sol:MockPrivateReceiver \
+  --rpc-url http://127.0.0.1:8545 \
+  --private-key 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80 \
+  --broadcast --json | jq -r '.deployedTo')
+
+# Deploy PrividiumInbox (admin=account0, sk=7)
+PRIVID=$(cast keccak "demo-prividium")
+INBOX=$(forge create src/PrividiumInbox.sol:PrividiumInbox \
+  --rpc-url http://127.0.0.1:8545 \
+  --private-key 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80 \
+  --broadcast \
+  --constructor-args 0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266 "$PRIVID" 7 \
+  --json | jq -r '.deployedTo')
+```
+
+### 3. Query the public key
+
+```bash
+PKX=$(cast call "$INBOX" "pkx()" --rpc-url http://127.0.0.1:8545)
+PKY=$(cast call "$INBOX" "pky()" --rpc-url http://127.0.0.1:8545)
+```
+
+### 4. Encrypt a message
+
+```bash
+# "hello private world" = 0x68656c6c6f207072697661746520776f726c64
+JSON=$(cargo run --release --manifest-path rust/prividium-ecies/Cargo.toml -- encrypt \
+  --pkx "$PKX" --pky "$PKY" \
+  --to-id "$PRIVID" \
+  --inbox "$INBOX" \
+  --target "$RECEIVER" \
+  --nonce 1 \
+  --plaintext-hex 0x68656c6c6f207072697661746520776f726c64)
+
+CALLDATA=$(echo "$JSON" | jq -r '.calldata')
+```
+
+### 5. Submit to the inbox
+
+```bash
+cast send "$INBOX" "$CALLDATA" \
+  --rpc-url http://127.0.0.1:8545 \
+  --private-key 0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
+```
+
+### 6. Verify decryption
+
+```bash
+cast call "$RECEIVER" "lastPlaintext()" --rpc-url http://127.0.0.1:8545
+# Decode: the ABI-encoded bytes should contain 68656c6c6f207072697661746520776f726c64
+# which is "hello private world"
+
+cast call "$RECEIVER" "lastFrom()" --rpc-url http://127.0.0.1:8545
+# Should match $PRIVID
+```
+
 ## Receiver integration
 
 Target contracts implement:
