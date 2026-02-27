@@ -129,6 +129,132 @@ cast call "$RECEIVER" "lastFrom()" --rpc-url http://127.0.0.1:8545
 # Should match $PRIVID
 ```
 
+## On-chain encryption (`encryptAndWrap`)
+
+`PrividiumInbox.encryptAndWrap` lets one inbox encrypt a message for another inbox entirely on-chain — no Rust CLI needed. This is the building block for prividium-to-prividium private messaging (e.g. cross-chain via ZKsync interop).
+
+```solidity
+function encryptAndWrap(
+    uint256 recipientPkx,
+    uint256 recipientPky,
+    bytes32 recipientId,
+    address recipientInbox,
+    address target,
+    uint64 nonce,
+    bytes calldata plaintext
+) external view returns (bytes memory calldata_)
+```
+
+The function is admin-only and `view` (reads `sk` from storage, calls the ecMul precompile, no state changes). It returns ABI-encoded calldata for `decryptAndDispatch` on the recipient inbox.
+
+### On-chain encryption end-to-end demo
+
+Demonstrates Inbox A encrypting a message that Inbox B decrypts and dispatches — all on a local Anvil chain.
+
+#### 1. Start Anvil
+
+```bash
+anvil &
+```
+
+#### 2. Deploy two inboxes and two receivers
+
+```bash
+RPC=http://127.0.0.1:8545
+PK0=0xac0974bec39a17e36ba4a6b4d238ff944bacb478cbed5efcae784d7bf4f2ff80
+ADMIN=0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266
+
+RECEIVER_A=$(forge create test/MockPrivateReceiver.sol:MockPrivateReceiver \
+  --rpc-url $RPC --private-key $PK0 --broadcast --json | jq -r '.deployedTo')
+
+RECEIVER_B=$(forge create test/MockPrivateReceiver.sol:MockPrivateReceiver \
+  --rpc-url $RPC --private-key $PK0 --broadcast --json | jq -r '.deployedTo')
+
+ID_A=$(cast keccak "inbox-A")
+INBOX_A=$(forge create src/PrividiumInbox.sol:PrividiumInbox \
+  --rpc-url $RPC --private-key $PK0 --broadcast \
+  --constructor-args $ADMIN "$ID_A" 7 \
+  --json | jq -r '.deployedTo')
+
+ID_B=$(cast keccak "inbox-B")
+INBOX_B=$(forge create src/PrividiumInbox.sol:PrividiumInbox \
+  --rpc-url $RPC --private-key $PK0 --broadcast \
+  --constructor-args $ADMIN "$ID_B" 13 \
+  --json | jq -r '.deployedTo')
+```
+
+#### 3. Query Inbox B's public key
+
+```bash
+PKX_B=$(cast call "$INBOX_B" "pkx()" --rpc-url $RPC)
+PKY_B=$(cast call "$INBOX_B" "pky()" --rpc-url $RPC)
+```
+
+#### 4. Encrypt on-chain (Inbox A → Inbox B)
+
+`encryptAndWrap` is a `view` call — it runs on Inbox A using Inbox A's private key and returns calldata targeting Inbox B.
+
+```bash
+# "hello from chain A" = 0x68656c6c6f2066726f6d20636861696e2041
+CALLDATA=$(cast call "$INBOX_A" \
+  "encryptAndWrap(uint256,uint256,bytes32,address,address,uint64,bytes)(bytes)" \
+  "$PKX_B" "$PKY_B" "$ID_B" "$INBOX_B" "$RECEIVER_B" 1 \
+  0x68656c6c6f2066726f6d20636861696e2041 \
+  --from $ADMIN \
+  --rpc-url $RPC)
+```
+
+#### 5. Submit to Inbox B
+
+```bash
+cast send "$INBOX_B" $CALLDATA \
+  --rpc-url $RPC \
+  --private-key $PK0
+```
+
+#### 6. Verify decryption
+
+```bash
+cast call "$RECEIVER_B" "lastPlaintext()" --rpc-url $RPC
+# ABI-encoded bytes containing 68656c6c6f2066726f6d20636861696e2041
+# which is "hello from chain A"
+
+cast call "$RECEIVER_B" "lastFrom()" --rpc-url $RPC
+# Should match $ID_B
+```
+
+#### 7. (Optional) Reverse direction — Inbox B → Inbox A
+
+```bash
+PKX_A=$(cast call "$INBOX_A" "pkx()" --rpc-url $RPC)
+PKY_A=$(cast call "$INBOX_A" "pky()" --rpc-url $RPC)
+
+# "reply from chain B" = 0x7265706c792066726f6d20636861696e2042
+CALLDATA_BA=$(cast call "$INBOX_B" \
+  "encryptAndWrap(uint256,uint256,bytes32,address,address,uint64,bytes)(bytes)" \
+  "$PKX_A" "$PKY_A" "$ID_A" "$INBOX_A" "$RECEIVER_A" 1 \
+  0x7265706c792066726f6d20636861696e2042 \
+  --from $ADMIN \
+  --rpc-url $RPC)
+
+cast send "$INBOX_A" $CALLDATA_BA \
+  --rpc-url $RPC \
+  --private-key $PK0
+
+cast call "$RECEIVER_A" "lastPlaintext()" --rpc-url $RPC
+# Should contain 7265706c792066726f6d20636861696e2042 = "reply from chain B"
+```
+
+### Integration with ZKsync interop
+
+In a cross-chain setup, the flow becomes:
+
+1. Inbox A on chain 1 calls `encryptAndWrap` to produce calldata for Inbox B on chain 2
+2. The calldata is submitted as a cross-chain message via ZKsync interop
+3. Inbox B on chain 2 receives and executes `decryptAndDispatch`, delivering the plaintext to the target
+
+The `encryptAndWrap` function returns raw calldata, so it composes directly with any cross-chain message relay.
+
 ## Receiver integration
 
 Target contracts implement:
@@ -148,6 +274,9 @@ Tests cover:
 - Precompile failure path for invalid curve point
 - Key rotation behavior
 - Gas measurements for 32/128/512 byte payloads
+- On-chain encrypt/decrypt round-trip (`encryptAndWrap` → `decryptAndDispatch`)
+- Bidirectional on-chain encryption (Inbox A ↔ Inbox B)
+- `encryptAndWrap` access control, determinism, nonce sensitivity, and key rotation
 
 Run (when Foundry is installed):
 
