@@ -21,6 +21,7 @@ const DS_MAC_STR: &str = "PRIVIDIUM_ECIES_V1_MAC";
 
 sol! {
     struct EnvelopeV1 {
+        bytes32 fromPrividiumId;
         bytes32 toPrividiumId;
         address inbox;
         address target;
@@ -50,6 +51,8 @@ enum Commands {
         #[arg(long)]
         pky: String,
         #[arg(long)]
+        from_id: String,
+        #[arg(long)]
         to_id: String,
         #[arg(long)]
         inbox: String,
@@ -67,6 +70,7 @@ enum Commands {
 #[derive(Serialize)]
 #[allow(non_snake_case)]
 struct EnvelopeJson {
+    fromPrividiumId: String,
     toPrividiumId: String,
     inbox: String,
     target: String,
@@ -85,6 +89,7 @@ fn main() -> Result<()> {
         Commands::Encrypt {
             pkx,
             pky,
+            from_id,
             to_id,
             inbox,
             target,
@@ -94,6 +99,7 @@ fn main() -> Result<()> {
         } => {
             let pkx_u = parse_u256_any(&pkx)?;
             let pky_u = parse_u256_any(&pky)?;
+            let from_id_b = parse_b256(&from_id)?;
             let to_id_b = parse_b256(&to_id)?;
             let inbox_a = Address::from_str(&inbox).context("invalid inbox")?;
             let target_a = Address::from_str(&target).context("invalid target")?;
@@ -104,7 +110,7 @@ fn main() -> Result<()> {
             };
 
             let env = encrypt(
-                pkx_u, pky_u, to_id_b, inbox_a, target_a, nonce, plaintext, r,
+                pkx_u, pky_u, from_id_b, to_id_b, inbox_a, target_a, nonce, plaintext, r,
             )?;
             println!("{}", serde_json::to_string_pretty(&env)?);
         }
@@ -116,6 +122,7 @@ fn main() -> Result<()> {
 fn encrypt(
     pkx: U256,
     pky: U256,
+    from_id: B256,
     to_id: B256,
     inbox: Address,
     target: Address,
@@ -137,7 +144,7 @@ fn encrypt(
     let ds_stream = keccak_const(DS_STREAM_STR);
     let ds_mac = keccak_const(DS_MAC_STR);
 
-    let k_bytes = (ds_kdf, sx, sy, rx, ry, to_id, inbox, target, nonce).abi_encode();
+    let k_bytes = (ds_kdf, sx, sy, rx, ry, from_id, to_id, inbox, target, nonce).abi_encode();
     let k = B256::from_slice(Keccak256::digest(k_bytes).as_slice());
 
     let ciphertext = stream_xor(ds_stream, k, &plaintext);
@@ -145,6 +152,7 @@ fn encrypt(
     let mac_payload = (
         ds_mac,
         k,
+        from_id,
         to_id,
         inbox,
         target,
@@ -155,6 +163,7 @@ fn encrypt(
     let tag = B256::from_slice(Keccak256::digest(mac_payload).as_slice());
 
     let env = EnvelopeV1 {
+        fromPrividiumId: from_id,
         toPrividiumId: to_id,
         inbox,
         target,
@@ -169,6 +178,7 @@ fn encrypt(
     let calldata = call.abi_encode();
 
     Ok(EnvelopeJson {
+        fromPrividiumId: format!("0x{}", hex::encode(from_id.as_slice())),
         toPrividiumId: format!("0x{}", hex::encode(to_id.as_slice())),
         inbox: format!("{inbox:#x}"),
         target: format!("{target:#x}"),
@@ -289,13 +299,14 @@ mod tests {
     fn deterministic_encrypt_has_stable_tag() {
         let pkx = U256::from(1u64);
         let pky = U256::from(2u64);
+        let from_id = B256::from([3u8; 32]);
         let to_id = B256::from([7u8; 32]);
         let inbox = Address::from([0x11u8; 20]);
         let target = Address::from([0x22u8; 20]);
         let nonce = 42;
         let r = Fr::from(5u64);
 
-        let out = encrypt(pkx, pky, to_id, inbox, target, nonce, b"abc".to_vec(), r).unwrap();
+        let out = encrypt(pkx, pky, from_id, to_id, inbox, target, nonce, b"abc".to_vec(), r).unwrap();
         assert!(out.tag.starts_with("0x"));
         assert!(out.calldata.starts_with("0x"));
     }

@@ -21,7 +21,7 @@ forge snapshot                    # Update gas snapshots (.gas-snapshot)
 cargo build --manifest-path rust/prividium-ecies/Cargo.toml
 cargo test --manifest-path rust/prividium-ecies/Cargo.toml
 cargo run --manifest-path rust/prividium-ecies/Cargo.toml -- encrypt \
-  --pkx <value> --pky <value> --to-id <0x...> \
+  --pkx <value> --pky <value> --from-id <0x...> --to-id <0x...> \
   --inbox <0x...> --target <0x...> --nonce <u64> \
   --plaintext-hex <0x...>
 ```
@@ -48,6 +48,17 @@ cargo run --manifest-path rust/prividium-ecies/Cargo.toml -- encrypt \
 
 ### Rust CLI (`rust/prividium-ecies/`)
 Reference encryption implementation using Arkworks (ark-bn254) and Alloy types. Outputs JSON envelope + ABI-encoded calldata. Supports `--deterministic-r-hex` for reproducible golden vectors in tests.
+
+## Protocol Invariants (MUST verify when modifying contracts)
+- **Sender identity**: `receivePrivateMessage(fromPrividiumId, ...)` must pass the *sender's* identity, never the decrypting inbox's own `prividiumId`. The `fromPrividiumId` comes from the envelope and is MAC-protected.
+- **Recipient validation**: `decryptAndDispatch` must verify `env.toPrividiumId == prividiumId` — the envelope's declared recipient must match the inbox's configured identity. Without this check, replay protection is keyed by an attacker-controlled value.
+- **All envelope fields in KDF and MAC**: Every identity field (`fromPrividiumId`, `toPrividiumId`, `inbox`, `target`, `nonce`) must be included in both the KDF and MAC computations. Omitting a field allows it to be swapped without detection.
+- **Protocol symmetry**: Any field added to `EnvelopeV1` in Solidity must also be added in the Rust CLI's `sol!` struct, KDF, MAC, CLI args, and JSON output. Run both `forge test` and `cargo test` after protocol changes.
+
+## Design Review Checklist (before finalizing new features)
+- When a contract dispatches an identity to a receiver, ask: "whose identity is this?" — is it the sender, receiver, or relayer?
+- When a value from an envelope is used as a mapping key, ask: "is this value validated against on-chain state, or is it purely attacker-controlled?"
+- When adding cross-contract communication, trace the full message flow and verify identity/authorization at each hop.
 
 ## Foundry Config Notes
 - Solidity 0.8.24, optimizer 200 runs, via-IR enabled

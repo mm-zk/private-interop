@@ -36,7 +36,8 @@ cargo run --manifest-path rust/prividium-ecies/Cargo.toml -- \
   encrypt \
   --pkx <decimal-or-0x> \
   --pky <decimal-or-0x> \
-  --to-id <0x32-byte-id> \
+  --from-id <0x32-byte-sender-id> \
+  --to-id <0x32-byte-recipient-id> \
   --inbox <0xInboxAddress> \
   --target <0xTargetAddress> \
   --nonce <u64> \
@@ -46,17 +47,17 @@ cargo run --manifest-path rust/prividium-ecies/Cargo.toml -- \
 
 Output JSON includes:
 
-- `EnvelopeV1` fields (`toPrividiumId`, `inbox`, `target`, `nonce`, `Rx`, `Ry`, `ciphertext`, `tag`)
+- `EnvelopeV1` fields (`fromPrividiumId`, `toPrividiumId`, `inbox`, `target`, `nonce`, `Rx`, `Ry`, `ciphertext`, `tag`)
 - `calldata` for `decryptAndDispatch(EnvelopeV1)`
 
 Use `--deterministic-r-hex` for golden vectors.
 
 ## Sending flow
 
-1. Query inbox PK (`pkx`, `pky`) from chain.
-2. Encrypt off-chain with `prividium-ecies encrypt`.
+1. Query inbox PK (`pkx`, `pky`) and `prividiumId` from chain.
+2. Encrypt off-chain with `prividium-ecies encrypt` (passing `--from-id` and `--to-id`).
 3. Submit returned calldata to `PrividiumInbox.decryptAndDispatch`.
-4. Inbox verifies MAC, decrypts, marks nonce used, dispatches plaintext to target receiver.
+4. Inbox validates `toPrividiumId` matches its own `prividiumId`, verifies MAC, decrypts, marks nonce used, dispatches plaintext with `fromPrividiumId` to target receiver.
 
 ## Local end-to-end demo
 
@@ -99,8 +100,10 @@ PKY=$(cast call "$INBOX" "pky()" --rpc-url http://127.0.0.1:8545)
 
 ```bash
 # "hello private world" = 0x68656c6c6f207072697661746520776f726c64
+SENDER_ID=$(cast keccak "external-sender")
 JSON=$(cargo run --release --manifest-path rust/prividium-ecies/Cargo.toml -- encrypt \
   --pkx "$PKX" --pky "$PKY" \
+  --from-id "$SENDER_ID" \
   --to-id "$PRIVID" \
   --inbox "$INBOX" \
   --target "$RECEIVER" \
@@ -126,7 +129,7 @@ cast call "$RECEIVER" "lastPlaintext()" --rpc-url http://127.0.0.1:8545
 # which is "hello private world"
 
 cast call "$RECEIVER" "lastFrom()" --rpc-url http://127.0.0.1:8545
-# Should match $PRIVID
+# Should match $SENDER_ID (the sender's identity)
 ```
 
 ## On-chain encryption (`encryptAndWrap`)
@@ -220,7 +223,7 @@ cast call "$RECEIVER_B" "lastPlaintext()" --rpc-url $RPC
 # which is "hello from chain A"
 
 cast call "$RECEIVER_B" "lastFrom()" --rpc-url $RPC
-# Should match $ID_B
+# Should match $ID_A (the sender inbox's prividiumId)
 ```
 
 #### 7. (Optional) Reverse direction — Inbox B → Inbox A

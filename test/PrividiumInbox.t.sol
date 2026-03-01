@@ -8,7 +8,7 @@ import {BN254} from "../src/BN254.sol";
 
 contract PrividiumInboxTest is Test {
     bytes32 internal constant FROM_ID = keccak256("from-prividium");
-    bytes32 internal constant TO_ID = keccak256("to-prividium");
+    bytes32 internal constant SENDER_ID = keccak256("sender-prividium");
 
     bytes32 internal constant DS_KDF = keccak256("PRIVIDIUM_ECIES_V1_KDF");
     bytes32 internal constant DS_STREAM = keccak256("PRIVIDIUM_ECIES_V1_STREAM");
@@ -33,7 +33,7 @@ contract PrividiumInboxTest is Test {
         PrividiumInbox.EnvelopeV1 memory env = _buildEnvelope(bytes("hello private world"), 1, 9, inbox.pkx(), inbox.pky());
         inbox.decryptAndDispatch(env);
 
-        assertEq(receiver.lastFrom(), FROM_ID);
+        assertEq(receiver.lastFrom(), SENDER_ID);
         assertEq(receiver.lastPlaintext(), bytes("hello private world"));
     }
 
@@ -120,7 +120,7 @@ contract PrividiumInboxTest is Test {
         (bool success,) = address(inboxB).call(callData);
         assertTrue(success);
         assertEq(receiverB.lastPlaintext(), plaintext);
-        assertEq(receiverB.lastFrom(), ID_B);
+        assertEq(receiverB.lastFrom(), FROM_ID);
     }
 
     function testEncryptDecryptBidirectional() external {
@@ -213,12 +213,13 @@ contract PrividiumInboxTest is Test {
         (bool okS, BN254.G1Point memory S) = BN254.ecMul(BN254.G1Point(pkx, pky), r, 20_000);
         assertTrue(okS);
 
-        bytes32 K = keccak256(abi.encode(DS_KDF, S.x, S.y, R.x, R.y, TO_ID, address(inbox), address(receiver), nonce));
+        bytes32 K = keccak256(abi.encode(DS_KDF, S.x, S.y, R.x, R.y, SENDER_ID, FROM_ID, address(inbox), address(receiver), nonce));
 
         bytes memory ciphertext = _streamXor(K, plaintext);
 
         env = PrividiumInbox.EnvelopeV1({
-            toPrividiumId: TO_ID,
+            fromPrividiumId: SENDER_ID,
+            toPrividiumId: FROM_ID,
             inbox: address(inbox),
             target: address(receiver),
             nonce: nonce,
@@ -226,7 +227,7 @@ contract PrividiumInboxTest is Test {
             Ry: R.y,
             ciphertext: ciphertext,
             tag: keccak256(
-                abi.encode(DS_MAC, K, TO_ID, address(inbox), address(receiver), nonce, keccak256(ciphertext))
+                abi.encode(DS_MAC, K, SENDER_ID, FROM_ID, address(inbox), address(receiver), nonce, keccak256(ciphertext))
             )
         });
     }

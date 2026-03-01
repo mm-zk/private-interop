@@ -14,6 +14,7 @@ contract PrividiumInbox {
     uint256 internal constant PRECOMPILE_GAS_CAP = 20_000;
 
     struct EnvelopeV1 {
+        bytes32 fromPrividiumId;
         bytes32 toPrividiumId;
         address inbox;
         address target;
@@ -49,6 +50,7 @@ contract PrividiumInbox {
     error Replay();
     error InvalidPoint();
     error PrecompileFailed();
+    error InvalidRecipientId();
     error InvalidTag();
     error TargetFailed();
 
@@ -66,6 +68,7 @@ contract PrividiumInbox {
 
     function decryptAndDispatch(EnvelopeV1 calldata env) external {
         if (env.inbox != address(this)) revert InvalidInbox();
+        if (env.toPrividiumId != prividiumId) revert InvalidRecipientId();
         if (usedNonce[env.toPrividiumId][env.nonce]) revert Replay();
         if (env.Rx == 0 && env.Ry == 0) revert InvalidPoint();
         if (env.Rx >= BN254.P || env.Ry >= BN254.P) revert InvalidPoint();
@@ -79,6 +82,7 @@ contract PrividiumInbox {
             abi.encode(
                 DS_MAC,
                 K,
+                env.fromPrividiumId,
                 env.toPrividiumId,
                 address(this),
                 env.target,
@@ -93,7 +97,7 @@ contract PrividiumInbox {
 
         bytes memory plaintext = _streamXor(K, env.ciphertext);
 
-        try IPrivateMessageReceiver(env.target).receivePrivateMessage(prividiumId, plaintext) {
+        try IPrivateMessageReceiver(env.target).receivePrivateMessage(env.fromPrividiumId, plaintext) {
             emit MessageDispatched(env.toPrividiumId, env.target, env.nonce);
         } catch {
             revert TargetFailed();
@@ -130,7 +134,7 @@ contract PrividiumInbox {
 
         // KDF (inlined — _deriveK takes EnvelopeV1 calldata which we don't have)
         bytes32 K = keccak256(
-            abi.encode(DS_KDF, S.x, S.y, R.x, R.y, recipientId, recipientInbox, target, nonce)
+            abi.encode(DS_KDF, S.x, S.y, R.x, R.y, prividiumId, recipientId, recipientInbox, target, nonce)
         );
 
         // Encrypt
@@ -138,11 +142,12 @@ contract PrividiumInbox {
 
         // MAC (encrypt-then-MAC)
         bytes32 tag = keccak256(
-            abi.encode(DS_MAC, K, recipientId, recipientInbox, target, nonce, keccak256(ciphertext))
+            abi.encode(DS_MAC, K, prividiumId, recipientId, recipientInbox, target, nonce, keccak256(ciphertext))
         );
 
         // Build envelope and return ABI-encoded calldata for decryptAndDispatch
         EnvelopeV1 memory env = EnvelopeV1({
+            fromPrividiumId: prividiumId,
             toPrividiumId: recipientId,
             inbox: recipientInbox,
             target: target,
@@ -175,6 +180,7 @@ contract PrividiumInbox {
                     S.y,
                     env.Rx,
                     env.Ry,
+                    env.fromPrividiumId,
                     env.toPrividiumId,
                     address(this),
                     env.target,
