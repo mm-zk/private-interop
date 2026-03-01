@@ -52,6 +52,7 @@ contract PrividiumInbox {
     error PrecompileFailed();
     error InvalidRecipientId();
     error InvalidTag();
+    error TargetNotContract();
     error TargetFailed();
 
     constructor(address admin_, bytes32 prividiumId_, uint256 sk0) {
@@ -66,6 +67,13 @@ contract PrividiumInbox {
         _setKey(newSk, keyId);
     }
 
+    /// @notice Decrypts an envelope and dispatches the plaintext to the target receiver.
+    /// @dev `env.fromPrividiumId` is self-reported by the envelope creator. It is MAC-protected
+    /// (cannot be tampered with after creation) but NOT cryptographically authenticated — any party
+    /// that knows the recipient's public key can craft a valid envelope claiming any fromPrividiumId.
+    /// For on-chain senders (via `encryptAndWrap`), the sender identity IS authenticated because
+    /// only the admin can call that function and it sets fromPrividiumId = prividiumId automatically.
+    /// Receivers that need sender authentication should verify the submission path independently.
     function decryptAndDispatch(EnvelopeV1 calldata env) external {
         if (env.inbox != address(this)) revert InvalidInbox();
         if (env.toPrividiumId != prividiumId) revert InvalidRecipientId();
@@ -97,6 +105,7 @@ contract PrividiumInbox {
 
         bytes memory plaintext = _streamXor(K, env.ciphertext);
 
+        if (env.target.code.length == 0) revert TargetNotContract();
         try IPrivateMessageReceiver(env.target).receivePrivateMessage(env.fromPrividiumId, plaintext) {
             emit MessageDispatched(env.toPrividiumId, env.target, env.nonce);
         } catch {

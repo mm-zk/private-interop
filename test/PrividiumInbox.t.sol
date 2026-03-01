@@ -201,6 +201,33 @@ contract PrividiumInboxTest is Test {
         assertEq(receiverB.lastPlaintext(), bytes("after rotate"));
     }
 
+    function testTargetEOARejected() external {
+        // Build an envelope targeting an EOA (no code)
+        address eoa = address(0xbeef);
+        (bool okR, BN254.G1Point memory R) = BN254.ecMul(BN254.G1Point(1, 2), 9, 20_000);
+        assertTrue(okR);
+        (bool okS, BN254.G1Point memory S) = BN254.ecMul(BN254.G1Point(inbox.pkx(), inbox.pky()), 9, 20_000);
+        assertTrue(okS);
+
+        bytes32 K = keccak256(abi.encode(DS_KDF, S.x, S.y, R.x, R.y, SENDER_ID, FROM_ID, address(inbox), eoa, uint64(900)));
+        bytes memory ciphertext = _streamXor(K, bytes("eoa-test"));
+
+        PrividiumInbox.EnvelopeV1 memory env = PrividiumInbox.EnvelopeV1({
+            fromPrividiumId: SENDER_ID,
+            toPrividiumId: FROM_ID,
+            inbox: address(inbox),
+            target: eoa,
+            nonce: 900,
+            Rx: R.x,
+            Ry: R.y,
+            ciphertext: ciphertext,
+            tag: keccak256(abi.encode(DS_MAC, K, SENDER_ID, FROM_ID, address(inbox), eoa, uint64(900), keccak256(ciphertext)))
+        });
+
+        vm.expectRevert(PrividiumInbox.TargetNotContract.selector);
+        inbox.decryptAndDispatch(env);
+    }
+
     function _buildEnvelope(
         bytes memory plaintext,
         uint64 nonce,
